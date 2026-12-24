@@ -1960,3 +1960,276 @@ function registerServiceWorker() {
     location.reload();
   });
 }
+
+/* ===== QUIZPRO-PATCH:BEGIN keyboard-mobile-scroll v2 ===== */
+(function () {
+  'use strict';
+  if (window.__qpKbdMobilePatch) return;
+  window.__qpKbdMobilePatch = true;
+
+  function byId(id) { return document.getElementById(id); }
+  function fine() { return !!(window.matchMedia && window.matchMedia('(pointer: fine)').matches); }
+  function mobile() { return !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || window.innerWidth <= 860; }
+  function typing(el) { return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable); }
+  function modalOpen() { return !!document.querySelector('#confirmModal.show, #modalImport.show'); }
+  function live() { return !!session && !!byId('screen-exam') && byId('screen-exam').classList.contains('active'); }
+  function realIdx() { var o = session.questionOrder || session.exam.questions.map(function (_, i) { return i; }); return o[session.index]; }
+  function curQ() { return session.exam.questions[realIdx()]; }
+  function pcKeys() { return fine() && !mobile(); }
+
+  /* ===== CSS của patch (ăn theo biến màu của app) ===== */
+  var CSS = [
+    '#qContainer{scroll-margin-top:90px}',
+    '.tf-stmt{scroll-margin-top:110px;scroll-margin-bottom:90px}',
+    '.tf-stmt:focus:not(.qp-active){outline:none}',
+    '.opt{position:relative}',
+    '.tf-btn{position:relative}',
+    '.qp-key{position:absolute;top:7px;right:9px;min-width:20px;height:20px;padding:0 5px;display:inline-flex;align-items:center;justify-content:center;font:700 11px/1 ui-monospace,Menlo,Consolas,monospace;color:var(--accent,#7aa2ff);background:rgba(122,162,255,.14);border:1px solid rgba(122,162,255,.38);border-radius:6px;pointer-events:none}',
+    '.tf-btn .qp-key{top:50%;right:8px;transform:translateY(-50%)}',
+    '.opt.selected .qp-key,.tf-btn.on .qp-key{color:#fff;background:var(--accent,#7aa2ff)}',
+    '.tf-stmt.qp-active{outline:2px solid var(--accent,#7aa2ff);outline-offset:3px;border-radius:14px}',
+    '.tf-stmt.qp-active .tf-stmt-label{color:var(--accent,#7aa2ff)}',
+    '#qpKbdHint{position:fixed;left:14px;bottom:14px;z-index:60;display:none;align-items:center;gap:7px;padding:8px 14px;font:600 12px/1.5 system-ui,sans-serif;color:var(--text,#e8ecf4);background:rgba(13,17,26,.82);border:1px solid rgba(122,162,255,.32);border-radius:999px;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);pointer-events:none;box-shadow:0 6px 24px rgba(0,0,0,.35);max-width:min(92vw,640px);flex-wrap:wrap}',
+    '#qpKbdHint.show{display:inline-flex}',
+    '#qpKbdHint kbd{font:700 11px/1 ui-monospace,Menlo,Consolas,monospace;padding:3px 6px;border-radius:5px;background:rgba(122,162,255,.16);border:1px solid rgba(122,162,255,.4);color:var(--accent,#7aa2ff)}',
+    '#qpKbdHint .sep{opacity:.4}',
+    'body:has(#confirmModal.show) #qpKbdHint,body:has(#modalImport.show) #qpKbdHint{display:none!important}',
+    '@media (pointer:coarse){#qpKbdHint{display:none!important}.qp-key{display:none!important}}',
+    '@media (max-width:860px),(pointer:coarse){',
+    'html,body{height:auto!important;min-height:100%!important;max-height:none!important;overflow-x:hidden!important;overflow-y:auto!important;overscroll-behavior-y:auto;touch-action:manipulation;-webkit-overflow-scrolling:touch}',
+    'body{position:static!important}',
+    '.screen.active{position:relative!important;inset:auto!important;height:auto!important;min-height:100dvh;max-height:none!important;overflow:visible!important}',
+    '.screen.active>*{max-height:none!important}',
+    '#qContainer,#qContainer .q-card,#reviewList,.q-text,.tf-stmt-text{max-height:none!important;height:auto!important;overflow:visible!important}',
+    '#palette{max-height:38vh;overflow-y:auto}',
+    '}'
+  ].join('\n');
+
+  var styleEl = document.createElement('style');
+  styleEl.id = 'qp-patch-style';
+  styleEl.textContent = CSS;
+  (document.head || document.documentElement).appendChild(styleEl);
+
+  var hint = document.createElement('div');
+  hint.id = 'qpKbdHint';
+
+  /* ===== Mở khoá cuộn trang trên mobile: gỡ overflow/height kẹp ở mọi wrapper tổ tiên ===== */
+  function relaxScroll() {
+    if (!mobile() || !document.body) return;
+    var de = document.documentElement, b = document.body;
+    [de, b].forEach(function (el) {
+      el.style.setProperty('overflow-y', 'auto', 'important');
+      el.style.setProperty('height', 'auto', 'important');
+      el.style.setProperty('max-height', 'none', 'important');
+    });
+    var active = document.querySelector('.screen.active');
+    if (!active) return;
+    var set = new Set();
+    function chain(el) { var n = el; while (n && n !== b && n !== de) { set.add(n); n = n.parentElement; } }
+    chain(active);
+    ['#qContainer', '#reviewList', '#editQuestions', '#examList', '#historyList', '#gameStage'].forEach(function (sel) {
+      var el = document.querySelector(sel);
+      if (el && active.contains(el)) chain(el);
+    });
+    set.forEach(function (el) {
+      if (el === active || el.id === 'palette') return;
+      var cs = window.getComputedStyle ? window.getComputedStyle(el) : null;
+      if (!cs) return;
+      var clips = cs.overflowY === 'hidden' || cs.overflowY === 'clip' || cs.overflowY === 'auto' || cs.overflowY === 'scroll';
+      var fixedH = cs.height !== 'auto' && cs.height !== '0px';
+      if (clips || fixedH) {
+        el.style.setProperty('overflow', 'visible', 'important');
+        el.style.setProperty('height', 'auto', 'important');
+        el.style.setProperty('max-height', 'none', 'important');
+      }
+    });
+  }
+
+  /* ===== Cuộn lên đầu câu hỏi (mọi nền tảng) ===== */
+  function scrollToQ() {
+    var qc = byId('qContainer');
+    if (qc && qc.scrollIntoView) qc.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  /* ===== FOCUS THEO CON TRỎ: focus ý Đ/S đang chọn rồi cuộn trang tới đó ===== */
+  function followCursor() {
+    var row = document.querySelector('#qContainer .tf-stmt.qp-active');
+    if (!row) return;
+    row.setAttribute('tabindex', '-1');
+    try { row.focus({ preventScroll: true }); } catch (e) {}
+    if (row.scrollIntoView) row.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  /* ===== Chip gợi ý phím tắt (chỉ PC, đổi nội dung theo loại câu) ===== */
+  function updateHint() {
+    if (!hint) return;
+    if (!live() || !pcKeys()) { hint.classList.remove('show'); return; }
+    var q = curQ(); if (!q) { hint.classList.remove('show'); return; }
+    var h;
+    if (q.type === 'mcq') {
+      h = '<kbd>1–' + Math.min(9, q.options.length) + '</kbd> chọn đáp án <span class="sep">•</span> <kbd>←</kbd><kbd>→</kbd> chuyển câu';
+    } else if (q.type === 'truefalse' && Array.isArray(q.statements)) {
+      h = '<kbd>↑</kbd><kbd>↓</kbd> chọn ý <span class="sep">•</span> <kbd>1</kbd> Đúng <kbd>2</kbd> Sai <span class="sep">•</span> <kbd>←</kbd><kbd>→</kbd> chuyển câu';
+    } else if (q.type === 'truefalse') {
+      h = '<kbd>1</kbd> Đúng <kbd>2</kbd> Sai <span class="sep">•</span> <kbd>←</kbd><kbd>→</kbd> chuyển câu';
+    } else {
+      h = 'Gõ đáp án <span class="sep">•</span> <kbd>Enter</kbd> sang câu <span class="sep">•</span> <kbd>Esc</kbd> bỏ focus';
+    }
+    hint.innerHTML = h;
+    hint.classList.add('show');
+  }
+
+  /* ===== Sau mỗi lần render: highlight ý TF đang chọn, gắn badge số, focus ô short ===== */
+  function afterRender() {
+    try {
+      relaxScroll();
+      if (!live()) { updateHint(); return; }
+      var ri = realIdx(), q = curQ();
+      session.qpTfCursor = session.qpTfCursor || {};
+      if (q.type === 'truefalse' && Array.isArray(q.statements) && q.statements.length) {
+        var a = session.answers[ri];
+        var c = session.qpTfCursor[ri];
+        if (typeof c !== 'number') {
+          c = 0;
+          if (Array.isArray(a)) { for (var i = 0; i < a.length; i++) { if (a[i] === null || a[i] === undefined) { c = i; break; } } }
+        }
+        if (c >= q.statements.length) c = q.statements.length - 1;
+        session.qpTfCursor[ri] = c;
+        var rows = document.querySelectorAll('#qContainer .tf-stmt');
+        rows.forEach(function (row, i) { row.classList.toggle('qp-active', i === c); });
+        if (pcKeys() && rows[c]) {
+          var ok = rows[c].querySelector('.tf-btn.ok'), no = rows[c].querySelector('.tf-btn.no');
+          if (ok && !ok.querySelector('.qp-key')) ok.insertAdjacentHTML('beforeend', '<span class="qp-key">1</span>');
+          if (no && !no.querySelector('.qp-key')) no.insertAdjacentHTML('beforeend', '<span class="qp-key">2</span>');
+        }
+      } else if (q.type === 'mcq' && pcKeys()) {
+        document.querySelectorAll('#qContainer .opt[data-opt]').forEach(function (btn, i) {
+          if (i < 9 && !btn.querySelector('.qp-key')) btn.insertAdjacentHTML('beforeend', '<span class="qp-key">' + (i + 1) + '</span>');
+        });
+      } else if (q.type === 'truefalse' && pcKeys()) {
+        var t = document.querySelector('#qContainer [data-tf="true"]'), f = document.querySelector('#qContainer [data-tf="false"]');
+        if (t && !t.querySelector('.qp-key')) t.insertAdjacentHTML('beforeend', '<span class="qp-key">1</span>');
+        if (f && !f.querySelector('.qp-key')) f.insertAdjacentHTML('beforeend', '<span class="qp-key">2</span>');
+      } else if (q.type === 'short' && pcKeys()) {
+        var si = byId('shortInput');
+        if (si && document.activeElement !== si && !modalOpen()) si.focus({ preventScroll: true });
+      }
+      updateHint();
+    } catch (e) { console.warn('[qp-patch]', e); }
+  }
+
+  function go(d, allowSubmit) {
+    if (!live()) return;
+    var last = session.exam.questions.length - 1;
+    var ni = session.index + d;
+    if (ni < 0 || ni > last) {
+      if (d > 0 && allowSubmit) { var bs = byId('btnSubmit'); if (bs) bs.click(); }
+      return;
+    }
+    session.index = ni;
+    playClick();
+    renderQuestion();
+    scrollToQ();
+  }
+
+  /* ===== Phím tắt toàn cục (chỉ hoạt động khi đang thi, không đè modal/ô nhập) ===== */
+  document.addEventListener('keydown', function (e) {
+    if (!live() || modalOpen()) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    var t = e.target;
+    if (typing(t)) {
+      if (t.id === 'shortInput') {
+        if (e.key === 'Enter') { e.preventDefault(); t.blur(); go(1, true); }
+        else if (e.key === 'Escape') { e.preventDefault(); t.blur(); }
+      }
+      return;
+    }
+    var q = curQ(); if (!q) return;
+    var ri = realIdx();
+    var k = e.key;
+    if (k === 'ArrowLeft') { e.preventDefault(); go(-1); return; }
+    if (k === 'ArrowRight') { e.preventDefault(); go(1); return; }
+    var multiTF = q.type === 'truefalse' && Array.isArray(q.statements) && q.statements.length > 0;
+    if (multiTF && (k === 'ArrowUp' || k === 'ArrowDown')) {
+      e.preventDefault();
+      var n = q.statements.length;
+      session.qpTfCursor = session.qpTfCursor || {};
+      var c = typeof session.qpTfCursor[ri] === 'number' ? session.qpTfCursor[ri] : 0;
+      c = k === 'ArrowUp' ? Math.max(0, c - 1) : Math.min(n - 1, c + 1);
+      session.qpTfCursor[ri] = c;
+      playClick(); renderQuestion(); followCursor();
+      return;
+    }
+    if (q.type === 'short') {
+      var si = byId('shortInput');
+      if (si && k.length === 1) {
+        e.preventDefault(); si.focus();
+        si.value += k;
+        si.dispatchEvent(new Event('input', { bubbles: true }));
+      } else if (si && k === 'Enter') { e.preventDefault(); si.focus(); }
+      return;
+    }
+    var digit = /^[1-9]$/.test(k) ? parseInt(k, 10) : 0;
+    var letter = /^[abcd]$/i.test(k) ? (k.toLowerCase().charCodeAt(0) - 96) : 0;
+    var pick = digit || letter;
+    if (!pick) return;
+    if (q.type === 'mcq') {
+      var order = (session.optionOrders && session.optionOrders[ri]) || q.options.map(function (_, i) { return i; });
+      if (pick > order.length) return;
+      e.preventDefault();
+      session.answers[ri] = order[pick - 1];
+      playClick(); renderQuestion();
+    } else if (multiTF) {
+      if (pick > 2) return;
+      e.preventDefault();
+      var n2 = q.statements.length;
+      session.qpTfCursor = session.qpTfCursor || {};
+      var c2 = typeof session.qpTfCursor[ri] === 'number' ? session.qpTfCursor[ri] : 0;
+      var arr = session.answers[ri];
+      if (!Array.isArray(arr) || arr.length !== n2) arr = new Array(n2).fill(null);
+      arr[c2] = pick === 1;
+      session.answers[ri] = arr;
+      var next = c2;
+      for (var s = 1; s <= n2; s++) { var j = (c2 + s) % n2; if (arr[j] === null || arr[j] === undefined) { next = j; break; } }
+      if (next === c2 && c2 < n2 - 1) next = c2 + 1;
+      session.qpTfCursor[ri] = next;
+      playClick(); renderQuestion(); followCursor();
+    } else if (q.type === 'truefalse') {
+      if (pick > 2) return;
+      e.preventDefault();
+      session.answers[ri] = pick === 1;
+      playClick(); renderQuestion();
+    }
+  }, false);
+
+  /* ===== Bấm Next/Prev/palette: cuộn lên đầu câu hỏi (PC lẫn mobile) ===== */
+  document.addEventListener('click', function (e) {
+    var t = e.target;
+    if (t && t.closest && t.closest('#btnPrev,#btnNext,[data-go]')) setTimeout(scrollToQ, 0);
+  }, false);
+
+  /* ===== Hook vào hàm có sẵn của app (không sửa code cũ) ===== */
+  if (typeof renderQuestion === 'function') {
+    var _rq = renderQuestion;
+    renderQuestion = function () { var r = _rq.apply(this, arguments); afterRender(); return r; };
+  }
+  if (typeof showScreen === 'function') {
+    var _ss = showScreen;
+    showScreen = function () { var r = _ss.apply(this, arguments); try { relaxScroll(); updateHint(); } catch (e) {} return r; };
+  }
+  if (typeof startExam === 'function') {
+    var _se = startExam;
+    startExam = function () { var r = _se.apply(this, arguments); try { if (session && !session.qpTfCursor) session.qpTfCursor = {}; relaxScroll(); if (mobile()) window.scrollTo({ top: 0 }); updateHint(); } catch (e) {} return r; };
+  }
+
+  var rT;
+  window.addEventListener('resize', function () { clearTimeout(rT); rT = setTimeout(function () { relaxScroll(); updateHint(); }, 150); });
+
+  function ready(fn) { if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fn); else fn(); }
+  ready(function () {
+    if (document.body && !byId('qpKbdHint')) document.body.appendChild(hint);
+    relaxScroll();
+    updateHint();
+  });
+})();
+/* ===== QUIZPRO-PATCH:END keyboard-mobile-scroll v2 ===== */
